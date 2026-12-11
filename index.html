@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.11.52">
+<meta name="salary-page-version" content="2026.12.11.53">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1710,7 +1710,7 @@ const canLive = () => webScan() || (appScan() && typeof window.AndroidBridge.sca
 const normSlipName = s => String(s).replace(/\s+/g, '').replace(/[（]/g, '(').replace(/[）]/g, ')');
 // 辨識常見的錯字：全形字轉半形、簡體字轉回繁體（辨識模型常把「編號」讀成「编号」）、數字裡的 O 是 0
 const SIMP = { 编: '編', 号: '號', 劳: '勞', 点: '點', 务: '務', 单: '單', 会: '會', 员: '員', 厢: '廂', 颈: '頸', 体: '體', 榉: '櫸', 调: '調',
-  轻: '輕', 宫: '宮', 脸: '臉', 购: '購', 烛: '燭', 脐: '臍', 头: '頭', 师: '師', 门: '門', 疗: '療', 养: '養', 热: '熱', 蜡: '蠟', 刷: '刷', 压: '壓' };
+  轻: '輕', 宫: '宮', 脸: '臉', 购: '購', 烛: '燭', 脐: '臍', 头: '頭', 汉: '漢', 师: '師', 门: '門', 疗: '療', 养: '養', 热: '熱', 蜡: '蠟', 刷: '刷', 压: '壓' };
 const fixOcr = t => String(t).normalize('NFKC').replace(/[一-鿿]/g, c => SIMP[c] || c)
   .replace(/(\d)[Oo〇]/g, '$10').replace(/[Oo〇](\d)/g, '0$1')
   .replace(/([一-鿿])\s*十\s*(?=[肩頸刮足身體眉])/g, '$1+');      // 「足浴+肩頸」的 + 常被讀成「十」
@@ -1734,14 +1734,17 @@ function slipRows(result) {
 }
 // 工作單上印的品名（POS 的商品名稱，2026-11 店內全部 23 個）→ 依分鐘數對到 App 的項目。
 // 讀到的字跟這些比，最像的那個（讀錯一兩個字也行）就是它；分鐘數用來分開長得像的（足浴+肩頸 30 分／足蒸+肩頸 40 分）。
-// 店裡新增或改名的品項加在這裡
+// 店裡新增或改名的品項加在這裡。2026-12 店裡改了幾個名字：新名字放前面，舊名字留著（分鐘數表一樣的視為同一個品項）
 // 工作單上的「多特瑞精油 X 1」：不是勞作項目（不算張數、不算一位客人），選單和紀錄裡用這個代號
 const DOT = '__dot';
 const SLIP_NAMES = [
+  ['漢方足底按摩', { 30: '足30', 60: '足60', 90: '足90' }],
   ['足底按摩', { 30: '足30', 60: '足60', 90: '足90' }],
+  ['足底套餐', { 100: '足體100' }],
   ['足底經絡套餐', { 100: '足體100' }],                 // 單上印「足底經絡套餐100」（沒有「分」）
   ['指/油壓按摩', { 30: '體30', 60: '體60', 90: '體90', 120: '體120' }],
   ['足浴+肩頸', { 30: '肩/刮30' }],
+  ['刮痧', { 30: '肩/刮30' }],
   ['刮痧服務', { 30: '肩/刮30' }],
   ['深層經絡調理', { 30: '調理30' }],
   ['G5局部體雕護理', { 60: 'G5局部60' }],
@@ -1757,6 +1760,8 @@ const SLIP_NAMES = [
   ['足蒸+肩頸', { 40: '足蒸+肩' }],
   ['多特瑞精油', { 0: DOT }],                          // 不是項目：掃到就記在當天的「多特瑞（次）」
 ];
+// 同一個品項的新舊名字共用一個編號（第一個），投票才不會分散
+const NAME_IDX = SLIP_NAMES.map(([, o]) => SLIP_NAMES.findIndex(([, x]) => JSON.stringify(x) === JSON.stringify(o)));
 const DOT_I = SLIP_NAMES.findIndex(([, o]) => o[0] === DOT);
 const DOT_RE = /多特|特瑞|瑞精|精油/;
 const levenshtein = (a, b) => {
@@ -1773,9 +1778,10 @@ function nameMatch(raw) {
   const s = normSlipName(raw).replace(/[\d０-９OoIl|}%\])分XxＸ×.,:;'"!?-]/g, '');
   if (s.length < 2) return null;
   const m = slotMin(raw);
-  const sc = SLIP_NAMES.map(([st, opts], i) => ({ i, opts, v: 1 - levenshtein(s, st) / Math.max(s.length, st.length) - (m && !opts[m] ? 0.3 : 0) }))
+  const sc = SLIP_NAMES.map(([st, opts], i) => ({ i: NAME_IDX[i], opts, v: 1 - levenshtein(s, st) / Math.max(s.length, st.length) - (m && !opts[m] ? 0.3 : 0) }))
     .sort((a, b) => b.v - a.v);
-  return sc[0].v >= 0.6 && (!sc[1] || sc[0].v - sc[1].v >= 0.12) ? sc[0] : null;
+  const next = sc.find(x => x.i !== sc[0].i);            // 第二像的：不算同品項的另一個名字
+  return sc[0].v >= 0.6 && (!next || sc[0].v - next.v >= 0.12) ? sc[0] : null;
 }
 // 對到的品名＋分鐘數 → App 的項目 id（只有一種分鐘數的品名，分鐘數讀不到也算）
 function nameService(i, min) {
@@ -1792,7 +1798,7 @@ function guessService(raw) {
   // 過年加價：單上印「過年+100」（金額每年可能不同），對到價目表裡的過年項目
   if (ADDON_RE.test(name)) { const a = state.services.find(isAddon); if (a) return a.id; }
   const mm = /(\d{2,3})分/.exec(name), hh = /(\d(?:\.\d)?)[Hh小]/.exec(name);
-  const min = mm ? +mm[1] : hh ? Math.round(+hh[1] * 60) : 0;
+  const min = mm ? +mm[1] : hh ? Math.round(+hh[1] * 60) : slotMin(name);   // 品名太長時「分」印不出來，只有數字
   const byName = n => (state.services.find(s => s.name === n) || {}).id || null;
   const has = re => re.test(name);
   // 店內品名：品名對到之後配上分鐘數（「605}」這種讀錯的數字也會換算）
@@ -1987,7 +1993,7 @@ function printedName(raw, svc) {
   if (!cands.length) return '';
   // 同一個項目有兩種印法（肩/刮30：足浴+肩頸、刮痧服務），挑跟讀到的字最像的
   const s = normSlipName(raw || '').replace(/[\d０-９分XxＸ×]/g, '');
-  const c = cands.sort((a, b) => levenshtein(s, a.st) - levenshtein(s, b.st))[0];
+  const c = s ? cands.sort((a, b) => levenshtein(s, a.st) - levenshtein(s, b.st))[0] : cands[0];
   return c.st + (+c.min ? c.min + (c.st === '足底經絡套餐' ? '' : '分') : '');   // 單上印「足底經絡套餐100」（沒有「分」）
 }
 // 每天記下每張工作單加了什麼（day.slipLog[編號] = { kind, items: [{ id, qty }] }），
