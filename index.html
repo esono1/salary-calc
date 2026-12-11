@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.12.54">
+<meta name="salary-page-version" content="2026.12.12.55">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1732,7 +1732,9 @@ function slipRows(result) {
     if (row && Math.abs(l.y - row.mid) < Math.min(row.h, l.h) * 0.5) { row.items.push(l); row.mid = (row.mid * (row.items.length - 1) + l.y) / row.items.length; row.h = Math.min(row.h, l.h); }
     else rows.push({ mid: l.y, h: l.h, items: [l] });
   }
-  return rows.map(r => fixOcr(r.items.sort((a, b) => a.x - b.x).map(l => l.t).join(' ')));
+  const out = rows.map(r => fixOcr(r.items.sort((a, b) => a.x - b.x).map(l => l.t).join(' ')));
+  out.ys = rows.map(r => r.mid);                         // 每一列的高低位置（判斷品項上面是不是還漏了一項）
+  return out;
 }
 // 工作單上印的品名（POS 的商品名稱，2026-11 店內全部 23 個）→ 依分鐘數對到 App 的項目。
 // 讀到的字跟這些比，最像的那個（讀錯一兩個字也行）就是它；分鐘數用來分開長得像的（足浴+肩頸 30 分／足蒸+肩頸 40 分）。
@@ -1812,7 +1814,7 @@ function guessService(raw) {
   if (has(/足蒸/)) return byName('直購足蒸');
   // 肩頸常被讀錯一個字（頚、颈、眉…），有其中一個字、或「足浴+…30分」就算肩/刮30（40 分的是足蒸+肩頸）
   if ((has(/[肩刮頸頚颈]/) && min <= 35) || (has(/[浴+]/) && min && min <= 35)) return byName('肩/刮30');
-  for (const [re, base] of [[/櫸木/, '櫸木'], [/耳燭/, '耳燭'], [/臍燭/, '臍燭'], [/V臉|v臉/, 'V臉'], [/體刷/, '體刷'], [/G5/i, 'G5局部'], [/輕盈/, '輕盈'], [/暖宮/, '暖宮'], [/調理/, '調理']])
+  for (const [re, base] of [[/櫸木/, '櫸木'], [/耳燭/, '耳燭'], [/臍燭|[香薰]/, '臍燭'], [/V臉|v臉/, 'V臉'], [/體刷/, '體刷'], [/G5/i, 'G5局部'], [/輕盈/, '輕盈'], [/暖宮/, '暖宮'], [/調理/, '調理']])
     if (has(re)) return state.services.find(s => s.name.startsWith(base) && (!min || s.name.includes(String(min))))?.id || state.services.find(s => s.name.startsWith(base))?.id || null;
   if ((has(/足/) && has(/[體身]/)) || has(/套餐/)) return byName('足體100');
   // 身體類在單上印成「指/油壓按摩90分」（不用「壓」判斷：「按摩」常被讀成「按壓」）
@@ -1847,7 +1849,8 @@ function slipMark(top) {
 }
 // 解析辨識結果：日期（民國年）、時間、編號、種類（勞點／支援標記）、品項與數量
 function parseSlip(result) {
-  const rows = slipRows(result).map(r => r.replace(/[：]/g, ':').replace(/[－—]/g, '-'));
+  const rows0 = slipRows(result), ys = rows0.ys;
+  const rows = rows0.map(r => r.replace(/[：]/g, ':').replace(/[－—]/g, '-'));
   const all = rows.join('\n');
   const out = { date: '', time: '', no: '', kind: 1, items: [], rows };
   const dm = /(\d{3,4})\s*-+\s*(\d{1,2})\s*-+\s*(\d{1,2})(?:\s*(\d{1,2})\s*:\s*(\d{2}))?/.exec(all);
@@ -1868,8 +1871,8 @@ function parseSlip(result) {
   out.tech = top.some(r => TECH_RE.test(r));              // 有讀到師傅編號那列（旁邊沒有標記才能確定是一般）
   if (out.mark != null) out.kind = out.mark;
   const push = (name, q) => {
-    const qty = parseInt(String(q).replace(/[lIi!|丨\]]/g, '1'), 10) || 1;
-    out.items.push({ raw: normSlipName(name), qty, svc: guessService(name) });
+    const qty = parseInt(String(q).replace(/[lIi!|丨\]]/g, '1'), 10) || 1, n1 = qty === 7 || qty > 9 ? 1 : qty;   // 「1」常被讀成「7」，一張單不會真的有 7 張
+    out.items.push({ raw: normSlipName(name), qty: n1, svc: guessService(name) });
   };
   // 品項與「X 1」通常在同一列，但照片有透視時「X 1」會比品項高或低半行而被拆開；
   // 手機內建的文字辨識（iPhone 原況文字）拷貝出來時「X1」也可能另起一行。
@@ -1880,8 +1883,11 @@ function parseSlip(result) {
   // 日期那一列以下才是品項區（包廂那列常讀成「包箱:101」之類，不能算品項）；
   // 品項區的字常讀成亂碼（沒有中文），只要後面有「X 1」也算一個品項
   // 多特瑞精油沒有分鐘數，有這幾個字就算一行品項
-  const isName = (t, loose) => !head.test(t) && (DOT_RE.test(t) || (loose ? /[一-鿿]|\d{2,3}\s*[分}%\])]/.test(t) && /\d{2,3}/.test(t)
+  const isName = (t, loose) => !isHead(t) && (DOT_RE.test(t) || (loose && nameMatch(t)) || (loose ? /[一-鿿]|\d{2,3}\s*[分}%\])]/.test(t) && /\d{2,3}/.test(t)
     : /[一-鿿]{2}/.test(t) && /\d{2,3}|\d(?:\.\d)?\s*[Hh小]/.test(t)));
+  // 「100分」的「分」讀成數字會變成 4 位數（1005），看起來像刷卡備註；品名對得到就是品項
+  const isHead = t => head.test(t) && !(nameMatch(t) && !/刷|卡|[(（]\s*[A-Za-z]?\s*\d{1,3}\s*[)）]|支\s*援|指\s*定/.test(t));
+  const itemRi = [];
   const pair = () => { while (names.length && qtys.length) push(names.shift(), qtys.shift()); };
   rows.forEach((r, ri) => {
     if (ri <= headIdx) return;
@@ -1889,12 +1895,22 @@ function parseSlip(result) {
     const t = r.trim().replace(/\s*[◆♦◇]?\s*\d{4,5}\s*刷\s*卡(?:\s*[\/7]?\s*特\s*[約約购購]?)?/, m => (/\d{2,3}\s*分/.test(r) ? ' ' : m)).trim(), loose = headIdx >= 0;
     const m = (loose ? /^(.*?[\d一-鿿].*?)\s*[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})[^0-9A-Za-z一-鿿]*$/
       : /^(.*?[一-鿿].*?)\s*[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})[^0-9A-Za-z一-鿿]*$/).exec(t);
-    if (m && !head.test(m[1])) { names.push(m[1]); qtys.push(m[2]); pair(); return; }
+    if (m && !isHead(m[1])) { itemRi.push(ri); names.push(m[1]); qtys.push(m[2]); pair(); return; }
     const q = /^(?:[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})\s*)+[^0-9A-Za-z一-鿿]*$/.exec(t);
-    if (q) { for (const x of t.matchAll(/[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})/g)) qtys.push(x[1]); pair(); return; }
-    if (isName(t, loose)) { names.push(t); pair(); }
+    if (q) { itemRi.push(ri); for (const x of t.matchAll(/[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})/g)) qtys.push(x[1]); pair(); return; }
+    if (isName(t, loose)) { itemRi.push(ri); names.push(t); pair(); return; }
+    // 品項區裡看起來像品項、但讀不懂的一列：可能漏了一項，多等幾格
+    if (loose && !head.test(t) && (/[一-鿿]{2}/.test(t) || /\d{2,3}\s*分/.test(t))) out.suspect = true;
   });
   names.forEach(n => push(n, 1));
+  // 單上「會員」那列到第一個品項的距離是固定的（約是日期～會員的 2.4 倍）：隔太遠＝上面還有一項沒讀到
+  const mi = rows.findIndex((r, i) => i > headIdx && /會員|0{3}/.test(r));
+  if (ys && headIdx >= 0 && mi > 0 && itemRi[0] > mi) {
+    const d = ys[mi] - ys[headIdx], far = (a, b, k) => b - a > d * k && b - a < d * 7;
+    // 兩個品項之間（約 1.2 倍）、最後一項到刷卡備註（約 0.9 倍）隔太遠，也是漏了一項
+    const last = itemRi[itemRi.length - 1], pay = rows.findIndex((r, i) => i > last && /刷\s*卡/.test(r));
+    out.gap = far(ys[mi], ys[itemRi[0]], 3) || itemRi.some((r, i) => i && far(ys[itemRi[i - 1]], ys[r], 2)) || (pay > 0 && far(ys[last], ys[pay], 1.7));
+  }
   qtys.forEach(q => push('', q));          // 有「X 1」但品名完全沒讀到：先佔一個位置
   return out;
 }
@@ -2169,7 +2185,7 @@ window.onSlipImage = async (dataUrl, info) => {
   finally { if (live && window.AndroidBridge.frameDone) window.AndroidBridge.frameDone(); }
 };
 // 下一格要不要只讀品項：表頭確認、也已經有 2 格讀到品項之後才只讀品項，每 3 格整張讀一次（種類、品項數才不會只看局部）
-const liveItemsOnly = () => !!(live && live.head && live.kindOk && live.frames.length >= 2 && live.n % 3 !== 0);
+const liveItemsOnly = () => !!(live && live.head && live.kindOk && !live.multi && live.frames.length >= 2 && live.n % 3 !== 0);
 const vote = (box, key) => { box[key] = (box[key] || 0) + 1; };
 const topOf = box => Object.entries(box).sort((a, b) => b[1] - a[1])[0] || [null, 0];
 function liveHint(text) {
@@ -2214,6 +2230,43 @@ window.onSlipFrame = json => {
   let count = 0;
   for (let k = 1; k <= 8; k++) { const c = recent.filter(f => f.items.length >= k).length; if (c >= 2 && c >= recent.length * 0.4) count = k; }
   const full = fr.filter(f => f.items.length >= count);
+  // 多項的單：某幾格常只讀到其中一項，所以各格的品項「累積」起來：同一個品名在 2 格以上讀到就算有這一項，
+  // 不用同一格全部讀到。同一個品名有兩種分鐘數（體60＋體30）而且同一格看過的，就連分鐘數一起分
+  const catOf = it => { const c = it.raw ? slotCat(it.raw) : ''; return c === 'A' || c[0] === 'N' ? c : ''; };
+  const dup = {}, seenK = {}, posK = {};
+  for (const f of fr) {
+    const ms = {};
+    for (const it of f.items) { const c = catOf(it), m = slotMin(it.raw); if (c && m) (ms[c] = ms[c] || new Set()).add(m); }
+    for (const c in ms) if (ms[c].size > 1) vote(dup, c);
+  }
+  const keysOf = f => { const used = {}; return f.items.map(it => {
+    const c = catOf(it); if (!c) return '';
+    let k = c; if (dup[c] >= 2) { const m = slotMin(it.raw); if (!m) return ''; k = c + '@' + m; }
+    used[k] = (used[k] || 0) + 1;
+    return used[k] > 1 ? k + '#' + used[k] : k; }); };
+  const fk = fr.map(keysOf), together = {};
+  fk.forEach(ks => ks.forEach((k, i) => { if (!k) return; vote(seenK, k); if (ks.length > 1 || !posK[k]) (posK[k] = posK[k] || []).push(i);
+    for (const x of ks) if (x && x !== k) together[k + ' ' + x] = 1; }));
+  // 名字很像（直購足蒸／加購足蒸）而且從來沒在同一格出現：是同一項讀錯，算到票多的那個
+  const stOf = k => k[0] === 'N' ? SLIP_NAMES[parseInt(k.slice(1), 10)][0] : k;
+  const alias = {}, slots = [];
+  for (const [k, c] of Object.entries(seenK).sort((a, b) => b[1] - a[1])) {
+    const same = slots.find(x => !together[k + ' ' + x] && 1 - levenshtein(stOf(k), stOf(x)) / Math.max(stOf(k).length, stOf(x).length) > 0.6);
+    if (same) alias[k] = same; else if (c >= 2 && c >= fr.length * 0.15) slots.push(k);
+  }
+  const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  slots.sort((a, b) => avg(posK[a]) - avg(posK[b]));
+  const union = slots.length >= count && slots.length > 0;
+  if (union) count = slots.length;
+  if (count > 1 || p.items.length > 1 || p.gap) live.multi = true;
+  // 第 i 項在這一格是哪一個（union：照品名找；這格品項數齊全、只有一個讀不出品名，就是剩下的那一項）
+  const pick = (f, n, i) => {
+    if (!union) return f.items.length >= count ? f.items[i] : null;
+    const ks = fk[n].map(k => alias[k] || k), j = ks.indexOf(slots[i]);
+    if (j >= 0) return f.items[j];
+    const bl = ks.map((k, x) => (slots.includes(k) ? -1 : x)).filter(x => x >= 0);
+    return f.items.length === count && bl.length === 1 ? f.items[bl[0]] : null;
+  };
   // 每個品項都要「確認」才算：對到項目且至少 2 格一樣、數量也至少 2 格一樣；
   // 對不到任何項目的品項（價目表沒有的），原文要 3 格一樣，確認畫面再自己選
   const items = [], pending = [];
@@ -2221,8 +2274,9 @@ window.onSlipFrame = json => {
   for (let i = 0; i < count; i++) {
     const box = {}, qbox = {}, rep = {}, mbox = {}, cbox = {};
     let longest = { raw: '' };
-    for (const f of full) {
-      const it = f.items[i];
+    for (let n = 0; n < fr.length; n++) {
+      const it = pick(fr[n], n, i);
+      if (!it) continue;
       vote(qbox, it.qty);
       if (!it.raw) continue;
       const key = it.svc || '?' + it.raw;
@@ -2245,16 +2299,18 @@ window.onSlipFrame = json => {
     items.push({ raw: (rep[svc] || (uk && uc >= 3 && rep[uk]) || longest).raw, qty: +qty, svc });
     if (!(qc >= 2 && ok)) pending.push(i);
   }
-  const best = full.length ? Object.assign({}, full[full.length - 1], { items, time: time || '' }) : p;
+  const best = fr.length && count ? Object.assign({}, fr[fr.length - 1], { items, time: time || '' }) : p;
   // 有時會多讀到一個品項（但不到 2 格）：再多等幾格，確定真的沒有
-  const extra = recent.some(f => f.items.length > count);
+  const extra = recent.some(f => f.items.length > count || f.suspect) || Object.keys(seenK).some(k => !slots.includes(k) && !alias[k] && seenK[k] < 2 && fr.length < 10);
+  // 品項區空了一大塊（有一項每格都沒讀到）：多等一陣子，別只帶入一項
+  const gap = count && recent.filter(f => f.gap).length > recent.length / 2;
   // 種類：空白的地方不會憑空讀出「指」「支援」，所以有一格讀到就算；沒讀到要連看幾格都沒有，才確定是一般
   const km = k => (no ? live.kind[`${no}|${k}`] || 0 : 0) + (live.kind[`|${k}`] || 0);
   const kind = km(2) || km(0) ? (km(2) >= km(0) ? 2 : 0) : 1;
   live.kindOk = kind !== 1 || km(1) >= (live.paddle ? 3 : 4) || live.n >= live.waitN + 2;
   // 全部資料都確認了才帶入：日期、時間、編號各至少 2 格一樣，每個品項都確認
   const missing = [dn < 2 && '日期', tn < 2 && '時間', nn < 2 && '編號', !live.kindOk && '有沒有指定／支援', !count && '品項',
-    ...pending.map(i => `第 ${i + 1} 項`), extra && live.n < live.waitN && '是否還有其他品項'].filter(Boolean);
+    ...pending.map(i => `第 ${i + 1} 項`), (extra && live.n < live.waitN || gap && live.n < live.waitN * 3) && '是否還有其他品項'].filter(Boolean);
   const done = !missing.length && live.n >= live.minN;
   const names = best.items.map((it, i) => (pending.includes(i) ? '？' : '') + (it.svc ? svcLabel(it.svc) : it.raw) + ' ×' + it.qty).join('、');
   liveHint([[date && `${+date.slice(5, 7)}/${+date.slice(8)}`, time, no && '編號 ' + no, KIND_LABELS[kind].slice(2)].filter(Boolean).join('　'), names,
