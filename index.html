@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.11.53">
+<meta name="salary-page-version" content="2026.12.12.54">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1721,7 +1721,9 @@ function slipRows(result) {
   if (!lines.length || lines.some(l => l.y == null)) return String(result.text || '').split('\n').map(fixOcr);
   const angs = lines.map(l => l.a).filter(a => a != null && Math.abs(a) < 45).sort((a, b) => a - b);
   const th = angs.length ? angs[angs.length >> 1] * Math.PI / 180 : 0, cs = Math.cos(th), sn = Math.sin(th);
-  const pts = lines.map(l => { const cx = l.x + l.w / 2, cy = l.y + l.h / 2; return { t: l.t, h: l.h, x: cx * cs + cy * sn, y: -cx * sn + cy * cs }; });
+  // 歪掉的長行，外框會被撐高（8 度時是兩倍多），上下兩個品項就會被當成同一列：先換算回字真正的高度
+  const sa = Math.abs(sn), realH = l => Math.max(l.h * 0.3, Math.min(l.h, (l.h * cs - l.w * sa) / Math.max(0.3, cs * cs - sa * sa)));
+  const pts = lines.map(l => { const cx = l.x + l.w / 2, cy = l.y + l.h / 2; return { t: l.t, h: realH(l), x: cx * cs + cy * sn, y: -cx * sn + cy * cs }; });
   pts.sort((a, b) => a.y - b.y);
   const rows = [];
   for (const l of pts) {
@@ -1883,7 +1885,8 @@ function parseSlip(result) {
   const pair = () => { while (names.length && qtys.length) push(names.shift(), qtys.shift()); };
   rows.forEach((r, ri) => {
     if (ri <= headIdx) return;
-    const t = r.trim(), loose = headIdx >= 0;
+    // 品項下面那行付款備註（◆5593刷卡/特約）印得很近，有時會跟品項接成同一列：只去掉備註，品項留著
+    const t = r.trim().replace(/\s*[◆♦◇]?\s*\d{4,5}\s*刷\s*卡(?:\s*[\/7]?\s*特\s*[約約购購]?)?/, m => (/\d{2,3}\s*分/.test(r) ? ' ' : m)).trim(), loose = headIdx >= 0;
     const m = (loose ? /^(.*?[\d一-鿿].*?)\s*[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})[^0-9A-Za-z一-鿿]*$/
       : /^(.*?[一-鿿].*?)\s*[X×xⅩΧχХх乂ㄨ]\s*([0-9lIi!|丨\]]{1,2})[^0-9A-Za-z一-鿿]*$/).exec(t);
     if (m && !head.test(m[1])) { names.push(m[1]); qtys.push(m[2]); pair(); return; }
@@ -2334,14 +2337,14 @@ const SlipOcr = (() => {
     const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) f[c * n + i] = (px[i * 4 + c] / 255 - mean[c]) / std[c];
     const out = await det.run({ [det.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, h, w]) });
-    const prob = out[det.outputNames[0]].data, seen = new Uint8Array(n), boxes = [], stack = [];
+    const prob = out[det.outputNames[0]].data, seen = new Uint8Array(n), boxes = [], stack = [], tilts = [];
     for (let i = 0; i < n; i++) {
       if (seen[i] || prob[i] <= 0.3) continue;
-      let x0 = w, y0 = h, x1 = 0, y1 = 0, sum = 0, cnt = 0;
+      let x0 = w, y0 = h, x1 = 0, y1 = 0, sum = 0, cnt = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
       stack.push(i); seen[i] = 1;
       while (stack.length) {
         const j = stack.pop(), x = j % w, y = (j - x) / w;
-        sum += prob[j]; cnt++;
+        sum += prob[j]; cnt++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
         if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
         if (x > 0 && !seen[j - 1] && prob[j - 1] > 0.3) { seen[j - 1] = 1; stack.push(j - 1); }
         if (x < w - 1 && !seen[j + 1] && prob[j + 1] > 0.3) { seen[j + 1] = 1; stack.push(j + 1); }
@@ -2350,11 +2353,21 @@ const SlipOcr = (() => {
       }
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
       if (bw < 4 || bh < 3 || sum / cnt < 0.6) continue;
+      // 細長的一行字看得出傾斜角度（度，順時針為正）
+      const vx = sxx / cnt - (sx / cnt) ** 2, vy = syy / cnt - (sy / cnt) ** 2, vxy = sxy / cnt - sx * sy / cnt / cnt;
+      const dev = Math.hypot(vx - vy, 2 * vxy), long = Math.sqrt((vx + vy + dev) / Math.max(0.3, vx + vy - dev));
+      if (long > 4 && bw > 24) tilts.push([Math.atan2(2 * vxy, vx - vy) / 2 * 180 / Math.PI, bw]);
       const d = bw * bh * 1.6 / (2 * (bw + bh)), rx = sw / w, ry = sh / h;
       const x = Math.max(0, (x0 - d) * rx), y = Math.max(0, (y0 - d) * ry);
       boxes.push({ x, y, w: Math.min(sw - x, (bw + 2 * d) * rx), h: Math.min(sh - y, (bh + 2 * d) * ry) });
     }
-    return boxes.filter(b => b.w > 4 && b.h > 4);
+    // 整張的角度：各行依長度加權的中位數
+    tilts.sort((a, b) => a[0] - b[0]);
+    let acc = 0; const half = tilts.reduce((a, x) => a + x[1], 0) / 2;
+    const mid = tilts.length >= 2 ? tilts.find(x => (acc += x[1]) >= half) : null;
+    const res = boxes.filter(b => b.w > 4 && b.h > 4);
+    res.tilt = mid ? mid[0] : 0;
+    return res;
   }
   // 辨識一行：高 48、寬照比例，CTC 解碼
   async function read(src, b) {
@@ -2375,6 +2388,15 @@ const SlipOcr = (() => {
     }
     return { t, score: cnt ? score / cnt : 0 };
   }
+  // 拍斜的照片先轉正（外框是正的矩形，斜 5 度以上時上下兩行會黏在一起、讀不出來）
+  function rotated(src, sw, sh, deg) {
+    const th = -deg * Math.PI / 180, c = Math.abs(Math.cos(th)), s = Math.abs(Math.sin(th));
+    const w = Math.round(sw * c + sh * s), h = Math.round(sw * s + sh * c), [cv, g] = canvasOf(w, h);
+    g.fillStyle = '#999'; g.fillRect(0, 0, w, h);
+    g.translate(w / 2, h / 2); g.rotate(th); g.drawImage(src, -sw / 2, -sh / 2, sw, sh);
+    return [cv, w, h];
+  }
+  let lastTilt = 0;      // 上一格的角度：即時掃描時下一格多半差不多，直接先轉，不用找兩次字
   // itemsOnly：表頭（日期、編號…）已經確認了，只讀品項區（會員那列以下的放大字）就好，省一半以上的時間。
   // 品項區的找法：最低的一條「矮、寬」的列（會員列或虛線），而且它下面還有放大字（高的框）；找不到就整張讀
   function itemBoxes(boxes, sw) {
@@ -2403,7 +2425,15 @@ const SlipOcr = (() => {
   async function recognize(src, sw, sh, maxSide = 960, opts = {}) {
     await init();
     const t0 = performance.now();
-    const found = await detect(src, sw, sh, maxSide);
+    const src0 = src, w0 = sw, h0 = sh;
+    if (lastTilt) [src, sw, sh] = rotated(src0, w0, h0, lastTilt);
+    let found = await detect(src, sw, sh, maxSide);
+    if (Math.abs(found.tilt) > 2) {
+      const a = lastTilt + found.tilt;
+      lastTilt = Math.abs(a) > 1.5 && Math.abs(a) < 30 ? a : 0;
+      [src, sw, sh] = lastTilt ? rotated(src0, w0, h0, lastTilt) : [src0, w0, h0];
+      found = await detect(src, sw, sh, maxSide);
+    } else if (!found.length) lastTilt = 0;
     let boxes = dropRules(dropTitle(found, sw)), itemsTop = null;
     const title = found.filter(b => !dropTitle(found, sw).includes(b));
     const t1 = performance.now();
