@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.11.21.51">
+<meta name="salary-page-version" content="2026.12.11.52">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1829,6 +1829,14 @@ const slotCatGuess = raw => (([['蒸', /蒸/], ['肩', /[肩刮頸頚颈浴+]/],
 const slotCat = raw => { if (DOT_RE.test(raw)) return 'N' + DOT_I; if (ADDON_RE.test(raw)) return 'A'; const nm = nameMatch(raw); return nm ? 'N' + nm.i : slotCatGuess(raw); };
 // 品名線索＋分鐘數 → 項目（A＝過年加價，不看分鐘數）
 const partsService = (ct, mn) => ct === 'A' ? (state.services.find(isAddon) || {}).id || null : ct[0] === 'N' ? nameService(+ct.slice(1), mn) : guessService(ct + mn + '分');
+// 種類標記印在師傅編號右邊（品項區上面）：在那一區只要讀到「指／定」其中一個字就是指定、「支／援」就是支援；
+// 品項區的「指/油壓按摩」不算。top＝品項區以上的各列
+const TECH_RE = /\(\s*[A-Za-z]?\s*\d{1,3}\s*\)|\b[A-Za-z]\s*\d{2,3}\b/;
+function slipMark(top) {
+  const t = top.filter(r => !/按摩|[油壓]|套餐|\d{2,3}\s*分/.test(r)).join('');
+  const n = cs => cs.filter(c => t.includes(c)).length, a = n(['指', '定']), b = n(['支', '援']);
+  return a || b ? (b >= a ? 2 : 0) : null;
+}
 // 解析辨識結果：日期（民國年）、時間、編號、種類（勞點／支援標記）、品項與數量
 function parseSlip(result) {
   const rows = slipRows(result).map(r => r.replace(/[：]/g, ':').replace(/[－—]/g, '-'));
@@ -1844,8 +1852,13 @@ function parseSlip(result) {
   if (nm) out.no = nm[1];
   // 紅圈位置的標記：（支援）→ 支援、（指定）→ 勞點、沒有 → 一般；（重印）、（加點）不用理會
   // （單上印的是「指定」不是「勞點」，所以不認「點」字，免得把「加點」讀成勞點）
-  if (/支\s*援/.test(all)) out.kind = 2;
-  else if (/指\s*定/.test(all)) out.kind = 0;
+  const headIdx = rows.findIndex(r => /\d{3,4}\s*-+\s*\d{1,2}\s*-+\s*\d{1,2}|會員/.test(r));
+  // 沒讀到日期那列（不知道品項區從哪開始）：只看師傅編號那列和包廂那列；再沒有就要兩個字都讀到才算
+  const top = headIdx >= 0 ? rows.slice(0, headIdx + 1) : rows.filter(r => TECH_RE.test(r) || /[廂箱]|重\s*印|加\s*點|編\s*號/.test(r));
+  out.mark = slipMark(top);
+  if (out.mark == null) out.mark = /支\s*援/.test(all) ? 2 : /指\s*定/.test(all) ? 0 : null;
+  out.tech = top.some(r => TECH_RE.test(r));              // 有讀到師傅編號那列（旁邊沒有標記才能確定是一般）
+  if (out.mark != null) out.kind = out.mark;
   const push = (name, q) => {
     const qty = parseInt(String(q).replace(/[lIi!|丨\]]/g, '1'), 10) || 1;
     out.items.push({ raw: normSlipName(name), qty, svc: guessService(name) });
@@ -1858,7 +1871,6 @@ function parseSlip(result) {
   const names = [], qtys = [], head = /刷\s*卡|現\s*金|付\s*款|轉\s*帳|[◆♦◇]|\d{4}|日期|編號|會員|加\s*點|重\s*印|包|[廂厢箱]|服務單|[(（]\s*[A-Za-z]?\s*\d{1,3}\s*[)）]|支\s*援|指\s*定|\(\s*0{3}|0{3}\s*\)|\d{3,4}\s*-+\s*\d{1,2}\s*-+\s*\d{1,2}/;
   // 日期那一列以下才是品項區（包廂那列常讀成「包箱:101」之類，不能算品項）；
   // 品項區的字常讀成亂碼（沒有中文），只要後面有「X 1」也算一個品項
-  const headIdx = rows.findIndex(r => /\d{3,4}\s*-+\s*\d{1,2}\s*-+\s*\d{1,2}|會員/.test(r));
   // 多特瑞精油沒有分鐘數，有這幾個字就算一行品項
   const isName = (t, loose) => !head.test(t) && (DOT_RE.test(t) || (loose ? /[一-鿿]|\d{2,3}\s*[分}%\])]/.test(t) && /\d{2,3}/.test(t)
     : /[一-鿿]{2}/.test(t) && /\d{2,3}|\d(?:\.\d)?\s*[Hh小]/.test(t)));
@@ -2116,7 +2128,7 @@ const appPaddle = () => appScan() && typeof window.AndroidBridge.scanSlipPaddle 
 function startLiveScan(noPaddle) {
   const web = !appScan(), paddle = web || (!noPaddle && appPaddle());
   // PaddleOCR 準很多但一格要 1～3 秒，所以最少格數比 ML Kit 少
-  live = { n: 0, t0: Date.now(), date: {}, time: {}, no: {}, kind: {}, frames: [], texts: [], hint: '', web, paddle, minN: paddle ? 2 : 4, waitN: paddle ? 4 : 8 };
+  live = { n: 0, t0: Date.now(), date: {}, time: {}, no: {}, kind: {}, kindOk: false, frames: [], texts: [], hint: '', web, paddle, minN: paddle ? 2 : 4, waitN: paddle ? 4 : 8 };
   if (web) WebScanner.open();
   else if (paddle) startAppPaddle();
   else window.AndroidBridge.scanSlip('live');
@@ -2148,7 +2160,7 @@ window.onSlipImage = async (dataUrl, info) => {
   finally { if (live && window.AndroidBridge.frameDone) window.AndroidBridge.frameDone(); }
 };
 // 下一格要不要只讀品項：表頭確認、也已經有 2 格讀到品項之後才只讀品項，每 3 格整張讀一次（種類、品項數才不會只看局部）
-const liveItemsOnly = () => !!(live && live.head && live.frames.length >= 2 && live.n % 3 !== 0);
+const liveItemsOnly = () => !!(live && live.head && live.kindOk && live.frames.length >= 2 && live.n % 3 !== 0);
 const vote = (box, key) => { box[key] = (box[key] || 0) + 1; };
 const topOf = box => Object.entries(box).sort((a, b) => b[1] - a[1])[0] || [null, 0];
 function liveHint(text) {
@@ -2177,7 +2189,8 @@ window.onSlipFrame = json => {
     if (p.date) vote(live.date, p.date);
     if (p.time) vote(live.time, p.time);
     if (p.no) vote(live.no, p.no);
-    if (p.date && p.no) vote(live.kind, p.kind);        // 整張都在畫面裡時才算種類
+    // 種類跟著編號記（連續掃時，上一張單的標記才不會算到下一張）；沒有標記的要有讀到師傅編號那列才算「一般」
+    if (p.mark != null || p.tech) vote(live.kind, `${p.no}|${p.mark ?? 1}`);
   }
   if (p.items.length && p.date) live.frames.push(p);    // 有讀到日期那一列的才算品項（才知道品項從哪裡開始）
   const [date, dn] = topOf(live.date), [time, tn] = topOf(live.time), [no, nn] = topOf(live.no);
@@ -2226,9 +2239,12 @@ window.onSlipFrame = json => {
   const best = full.length ? Object.assign({}, full[full.length - 1], { items, time: time || '' }) : p;
   // 有時會多讀到一個品項（但不到 2 格）：再多等幾格，確定真的沒有
   const extra = recent.some(f => f.items.length > count);
-  const kind = live.kind[2] >= 2 ? 2 : live.kind[0] >= 2 ? 0 : +(topOf(live.kind)[0] ?? 1);
+  // 種類：空白的地方不會憑空讀出「指」「支援」，所以有一格讀到就算；沒讀到要連看幾格都沒有，才確定是一般
+  const km = k => (no ? live.kind[`${no}|${k}`] || 0 : 0) + (live.kind[`|${k}`] || 0);
+  const kind = km(2) || km(0) ? (km(2) >= km(0) ? 2 : 0) : 1;
+  live.kindOk = kind !== 1 || km(1) >= (live.paddle ? 3 : 4) || live.n >= live.waitN + 2;
   // 全部資料都確認了才帶入：日期、時間、編號各至少 2 格一樣，每個品項都確認
-  const missing = [dn < 2 && '日期', tn < 2 && '時間', nn < 2 && '編號', !count && '品項',
+  const missing = [dn < 2 && '日期', tn < 2 && '時間', nn < 2 && '編號', !live.kindOk && '有沒有指定／支援', !count && '品項',
     ...pending.map(i => `第 ${i + 1} 項`), extra && live.n < live.waitN && '是否還有其他品項'].filter(Boolean);
   const done = !missing.length && live.n >= live.minN;
   const names = best.items.map((it, i) => (pending.includes(i) ? '？' : '') + (it.svc ? svcLabel(it.svc) : it.raw) + ' ×' + it.qty).join('、');
@@ -2381,13 +2397,31 @@ const SlipOcr = (() => {
   async function recognize(src, sw, sh, maxSide = 960, opts = {}) {
     await init();
     const t0 = performance.now();
-    let boxes = dropRules(dropTitle(await detect(src, sw, sh, maxSide), sw)), itemsTop = null;
+    const found = await detect(src, sw, sh, maxSide);
+    let boxes = dropRules(dropTitle(found, sw)), itemsTop = null;
+    const title = found.filter(b => !dropTitle(found, sw).includes(b));
     const t1 = performance.now();
     if (opts.itemsOnly) { const r = itemBoxes(boxes, sw); if (r) { boxes = r.items; itemsTop = r.top; } }
-    const lines = [];
-    for (const b of boxes) {
+    const lines = [], raws = [], MARK = /[指定支援]/;
+    const readBox = async b => {
       const { t, score } = await read(src, b);
-      if (t.trim() && score > 0.5) lines.push({ t, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), a: 0 });
+      if (t.trim() && score > 0.5) { lines.push({ t, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), a: 0 }); raws.push({ t, b }); }
+    };
+    for (const b of boxes) await readBox(b);
+    if (itemsTop == null) {
+      // 標題沒拍進來時，最上面那行可能是師傅編號那列，被當成標題跳過了：補讀
+      const isTech = r => /[(（]\s*[A-Za-z]?\s*[\dOo]{1,3}/.test(r.t) && !/[0Oo]{3}|會|会/.test(r.t);
+      if (title.length && !raws.some(isTech)) await readBox(title[0]);
+      // 師傅編號右邊沒讀到（指定）（支援）：字小、找字時常漏掉，把那一塊切出來再讀一次
+      const tech = raws.filter(isTech).sort((a, b) => a.b.y - b.b.y)[0];
+      if (tech && !raws.some(r => MARK.test(r.t) && Math.abs(r.b.y + r.b.h / 2 - tech.b.y - tech.b.h / 2) < tech.b.h)) {
+        const h = tech.b.h * 1.2, x = tech.b.x + tech.b.w, y = Math.max(0, tech.b.y - tech.b.h * 0.1);
+        const b = { x, y, w: Math.min(h * 5, sw - x), h: Math.min(h, sh - y) };
+        if (b.w > h) {
+          const { t, score } = await read(src, b);
+          if (MARK.test(t) && score > 0.6) lines.push({ t, x: Math.round(b.x), y: Math.round(tech.b.y), w: Math.round(b.w), h: Math.round(tech.b.h), a: 0 });
+        }
+      }
     }
     // 花了多少時間（顯示在「辨識到的文字」，用來找手機上哪一步慢）
     const ms = { det: Math.round(t1 - t0), rec: Math.round(performance.now() - t1), n: boxes.length };
