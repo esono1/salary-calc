@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.12.55">
+<meta name="salary-page-version" content="2026.12.15.56">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -3234,6 +3234,19 @@ function _storeAt(e,d,maps){
   for(const m of (maps||_storeMapsAt(d))){ const v=m.get(e.id); if(v) return v; }
   return e.store||'竹北店';
 }
+// 隱藏技師（假表系統 2026-12-15 起）：被隱藏的假期，假表上沒有這個人，也不算進未出勤人數
+const _isHiddenEmp=e=>!!(e&&e.hide&&e.hide.from);
+function _hiddenIn(p,e){
+  const h=p&&e&&e.hide;
+  if(!h) return false;
+  if((h.in||[]).includes(p.id)) return true;
+  return !!h.from&&Number(p.id)>=h.from&&!(h.out||[]).includes(p.id);
+}
+function _hiddenAt(e,d){
+  if(!e||!e.hide) return false;
+  const ps=data.periods.filter(p=>p.start<=d&&d<=p.end&&(!p.storeRestrict||_storeIn(p,e)===p.storeRestrict));
+  return ps.length?ps.every(p=>_hiddenIn(p,e)):_isHiddenEmp(e);
+}
 function getLim(p,shift,d,gender){
   if(_isFreeShift(shift)) return Infinity;
   if(!p.limits||!p.limits[shift]) return gender?1:2;
@@ -3350,7 +3363,7 @@ function buildStatusMap(period,raw){
   return map;
 }
 function _inPeriodScope(p,e){
-  return (!p.genderRestrict||(e.gender||'male')===p.genderRestrict)&&(!p.storeRestrict||_storeIn(p,e)===p.storeRestrict);
+  return !_hiddenIn(p,e)&&(!p.genderRestrict||(e.gender||'male')===p.genderRestrict)&&(!p.storeRestrict||_storeIn(p,e)===p.storeRestrict);
 }
 function _typhoonEmps(p,t){
   const ex=new Set((t.excludeIds||[]).map(String));
@@ -3376,7 +3389,7 @@ function _dailyLimitOf(store,gender,date){
 }
 function _dailyGroupIds(store,gender,date){
   const maps=_storeMapsAt(date);
-  return new Set(data.employees.filter(e=>_storeAt(e,date,maps)===store&&(e.gender||'male')===gender&&!_isFreeEmp(e)).map(e=>e.id));
+  return new Set(data.employees.filter(e=>!_hiddenAt(e,date)&&_storeAt(e,date,maps)===store&&(e.gender||'male')===gender&&!_isFreeEmp(e)).map(e=>e.id));
 }
 function getDailyBaseCount(store,gender,date){
   const empIds=_dailyGroupIds(store,gender,date);
@@ -3426,7 +3439,7 @@ function extraLeaveLabel(empId,date){
   const hrs=_hrsOf(l);
   return hrs?label+' '+hrs:label;
 }
-  return { extraLeaveLabel, buildStatusMap, _cancelOf, _hrsOf };
+  return { extraLeaveLabel, buildStatusMap, _cancelOf, _hrsOf, _hiddenIn };
 }
 
 const userErr = msg => Object.assign(new Error(msg), { userMsg: msg });
@@ -3472,8 +3485,9 @@ function leaveSummary(payload, code, k) {
   const rules = leaveTableRules(payload);
   const inMonth = d => String(d).slice(0, 7) === k;
   // 休假（R）：整天銷假的不算（假表「銷」）；部分時間銷假仍是 R，記下回來上班的時段（假表「銷18-22」）
+  // 被隱藏的假期：假表上沒有他，不抓那個假期的休假
   const rDays = new Set(), rBack = {};
-  (payload.periods || []).filter(p => p.start.slice(0, 7) <= k && k <= p.end.slice(0, 7)).forEach(p => {
+  (payload.periods || []).filter(p => !rules._hiddenIn(p, emp) && p.start.slice(0, 7) <= k && k <= p.end.slice(0, 7)).forEach(p => {
     const st = rules.buildStatusMap(p)[emp.id] || {};
     for (const d in st) if (inMonth(d) && (st[d] === 'lottery' || st[d] === 'direct')) {
       rDays.add(d);
