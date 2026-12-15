@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.15.56">
+<meta name="salary-page-version" content="2026.12.15.57">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -3377,14 +3377,23 @@ function _typhoonOf(emp,date){
     return p&&(t.shifts||[]).includes(_deptIn(p,emp))&&_inPeriodScope(p,emp);
   })||null;
 }
-function _getDayType(date,store){
+function _periodAt(date,store){
   const ps=data.periods.filter(p=>p.start<=date&&date<=p.end);
-  const period=(store&&ps.find(p=>p.storeRestrict===store))||ps.find(p=>!p.storeRestrict)||ps[0];
+  return (store&&ps.find(p=>p.storeRestrict===store))||ps.find(p=>!p.storeRestrict)||ps[0];
+}
+function _getDayType(date,store){
+  // 判斷日期為平日或假日（依假期 dateTypes 設定，否則依星期）
+  const period=_periodAt(date,store);
   if(period&&period.dateTypes&&period.dateTypes[date]) return period.dateTypes[date];
   return isWk(date)?'holiday':'weekday';
 }
 function _dailyLimitOf(store,gender,date){
-  const lim=(data.dailyLimits||{})[`${store}__${gender}__${_getDayType(date,store)}`];
+  const type=_getDayType(date,store), p=_periodAt(date,store);
+  if(p&&p.dailyLimits&&(!p.storeRestrict||p.storeRestrict===store)){
+    const v=p.dailyLimits[`${gender}_${type}`];
+    return (v===undefined||v===null)?null:v;
+  }
+  const lim=(data.dailyLimits||{})[`${store}__${gender}__${type}`];
   return (lim===undefined||lim<=0)?null:lim;
 }
 function _dailyGroupIds(store,gender,date){
