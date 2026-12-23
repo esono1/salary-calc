@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.24.58">
+<meta name="salary-page-version" content="2026.12.24.59">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -957,14 +957,22 @@ function backupLine() {
 }
 const hireWarn = () => state.profile.hire ? ''
   : '<p class="warn" style="margin:0 0 10px">還沒填「到職年月」：年資會當成 0 個月，抽成用未達標價、久任津貼也不會算。請到「設定 → 個人資料」填寫。</p>';
-// 每日登錄最上面：這台裝置超過 30 天沒備份（或從來沒備份過）就提醒，按一下直接匯出
+// 每日登錄最上面：這台裝置超過 30 天沒備份（或從來沒備份過）就提醒，按一下直接匯出。
+// 可以按「30 天後再提醒」或「不再提醒」（每台裝置自己記；「設定」裡的上次備份時間照樣顯示）
+const BACKUP_SNOOZE_KEY = 'salary-backup-snooze', BACKUP_OFF_KEY = 'salary-backup-off';
 function backupWarn() {
   if (cloud || window.claude || !Object.keys(state.months).length) return '';
-  let t = null; try { t = localStorage.getItem(BACKUP_KEY); } catch (e) { return ''; }
+  let t = null;
+  try {
+    if (localStorage.getItem(BACKUP_OFF_KEY)) return '';
+    if (Date.now() < +localStorage.getItem(BACKUP_SNOOZE_KEY)) return '';
+    t = localStorage.getItem(BACKUP_KEY);
+  } catch (e) { return ''; }
   const days = t ? Math.floor((Date.now() - new Date(t)) / 86400000) : null;
   if (days != null && days <= 30) return '';
   return `<p class="warn" style="margin:0 0 10px">${days == null ? '這台裝置還沒備份過' : `已經 ${days} 天沒備份`}：資料只存在這支手機，手機壞掉或 App 被刪就救不回來。
-    <button class="btn sm" data-act="export" style="margin-top:6px">現在備份</button></p>`;
+    <span class="btns" style="margin-top:6px"><button class="btn sm" data-act="export">現在備份</button>
+    <button class="btn sm" data-act="backupSnooze">30 天後再提醒</button><button class="btn sm" data-act="backupOff">不再提醒</button></span></p>`;
 }
 function renderDaily() {
   const k = curKey, nd = daysIn(k);
@@ -1396,6 +1404,10 @@ async function monthAction(act, ds) {
     exportData();
   } else if (act === 'gotoDay') {                     // 月結算的備註：跳到那天的每日登錄
     selDay = +ds.d; curTab = 'daily'; render(); window.scrollTo(0, 0);
+  } else if (act === 'backupSnooze' || act === 'backupOff') {
+    try { localStorage.setItem(act === 'backupOff' ? BACKUP_OFF_KEY : BACKUP_SNOOZE_KEY, act === 'backupOff' ? '1' : String(Date.now() + 30 * 86400000)); } catch (e) { /* 略過 */ }
+    renderDaily();
+    toast(act === 'backupOff' ? '不再提醒備份；「設定」裡還看得到上次備份的時間' : '30 天後再提醒');
   } else if (act === 'iosHintOff') {
     try { localStorage.setItem(IOS_HINT_KEY, '1'); } catch (e) { /* 略過 */ }
     renderDaily();
