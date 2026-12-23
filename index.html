@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2f6f5e">
 <title>薪資計算</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="salary-page-version" content="2026.12.15.57">
+<meta name="salary-page-version" content="2026.12.24.58">
 <meta name="salary-app-api" content="1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -689,7 +689,7 @@ async function initCloud() {
 }
 
 /* ================= 日期工具 ================= */
-const now = new Date(Date.now() - 4 * 3600 * 1000);   // 凌晨 4 點前還算前一天（晚班上到 02:00）
+let now = new Date(Date.now() - 4 * 3600 * 1000);     // 凌晨 4 點前還算前一天（晚班上到 02:00）
 let curKey = ymKey(now.getFullYear(), now.getMonth() + 1);
 let selDay = now.getDate();
 let curTab = 'daily';
@@ -817,6 +817,8 @@ function dayCalc(svcs, day, high) {
 // 師傅類別：足師的編號是 F 開頭，體師是純數字；也可以在「設定 → 個人資料」自己選
 const techRole = () => state.profile.role || (/^\s*\d/.test(state.profile.code || '') ? 'body' : 'foot');
 const lpNeeds = () => { const R = state.rules; return techRole() === 'body' ? { high: R.bodyHighLaodian, tenure: R.bodyTenureNeed } : { high: R.highLaodian, tenure: R.tenureNeed }; };
+// 這天有上班：有張數，或晚班、颱風假、12 點後接單、多特瑞、遲到（只寫備註、只填扣人頭的不算）
+const worked = (svcs, day) => dayCalc(svcs, day, true).count > 0 || !!day.night || !!day.typhoon || toNum(day.a12) > 0 || toNum(day.dot) > 0 || toNum(day.late) > 0;
 function calcMonth(k) {
   const R = state.rules;
   const m = state.months[k];
@@ -887,7 +889,7 @@ function calcMonth(k) {
     lpBonus, tenure, dotSup, diligence, night, nightDays, typhoon, typhoonDays, a12, late, autoInc, incManual, incentive,
     extras, deductions, bonusTotal, salary, count, net: count - ded, ded, dot, support,
     leave: lv, leaveDays, leaveMinusDays, leaveDeduct, leaveFactor, tenureBase, diligenceBase,
-    perf, avgPay: payDays ? paySum / payDays : 0, workDays: Object.keys(days).length,
+    perf, avgPay: payDays ? paySum / payDays : 0, workDays: Object.keys(days).filter(d => worked(svcs, days[d])).length,
   };
 }
 
@@ -955,6 +957,15 @@ function backupLine() {
 }
 const hireWarn = () => state.profile.hire ? ''
   : '<p class="warn" style="margin:0 0 10px">還沒填「到職年月」：年資會當成 0 個月，抽成用未達標價、久任津貼也不會算。請到「設定 → 個人資料」填寫。</p>';
+// 每日登錄最上面：這台裝置超過 30 天沒備份（或從來沒備份過）就提醒，按一下直接匯出
+function backupWarn() {
+  if (cloud || window.claude || !Object.keys(state.months).length) return '';
+  let t = null; try { t = localStorage.getItem(BACKUP_KEY); } catch (e) { return ''; }
+  const days = t ? Math.floor((Date.now() - new Date(t)) / 86400000) : null;
+  if (days != null && days <= 30) return '';
+  return `<p class="warn" style="margin:0 0 10px">${days == null ? '這台裝置還沒備份過' : `已經 ${days} 天沒備份`}：資料只存在這支手機，手機壞掉或 App 被刪就救不回來。
+    <button class="btn sm" data-act="export" style="margin-top:6px">現在備份</button></p>`;
+}
 function renderDaily() {
   const k = curKey, nd = daysIn(k);
   if (selDay > nd) selDay = nd;
@@ -1031,6 +1042,7 @@ function renderDaily() {
 
   $('#view-daily').innerHTML = `
     ${storageWarn()}
+    ${backupWarn()}
     ${hireWarn()}
     <div class="days" id="dayStrip">${strip}</div>
     <div class="card">
@@ -1215,8 +1227,19 @@ function autoLeave(k) {
   refreshLeave(k, true);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && curTab === 'month') autoLeave(curKey);
+  if (document.visibilityState !== 'visible') return;
+  rollDay();
+  if (curTab === 'month') autoLeave(curKey);
 });
+// App 前一天沒關、隔天切回來：「今天」要跟著換。原本停在（舊的）今天，就跳到新的今天，
+// 免得按「＋」記到昨天；使用者自己切到別天在看的就不動
+function rollDay() {
+  const n = workNow(), oldKey = ymKey(now.getFullYear(), now.getMonth() + 1), oldDay = now.getDate();
+  if (localDay(n) === localDay(now)) return;
+  now = n;
+  if (curKey === oldKey && selDay === oldDay && $('#sheet').hidden) { curKey = ymKey(n.getFullYear(), n.getMonth() + 1); selDay = n.getDate(); }
+  render();
+}
 
 function renderMonth() {
   syncNight(curKey);
@@ -1328,7 +1351,7 @@ function renderMonth() {
 function monthField(el) {
   const m = getMonth(curKey, true);
   const f = el.dataset.mfield;
-  if (f === 'diligence') m.diligence = toNum(el.value);
+  if (f === 'diligence') m.diligence = el.value.trim() === '' ? state.rules.diligence : toNum(el.value);   // 清空＝回到預設金額
   else if (f === 'incentive') { if (el.value === '') delete m.incentive; else m.incentive = toNum(el.value); }
   else {
     const [kind, prop] = f.split('.');
@@ -3594,13 +3617,13 @@ async function exportData() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   markBackup();
-  if (curTab === 'settings') renderSettings();
+  render();
   toast('備份檔已下載');
 }
 // 手機 App 存檔完成後由 App 呼叫
 let backupPending = false;
 window.onAndroidSaved = ok => {
-  if (ok && backupPending) { markBackup(); if (curTab === 'settings') renderSettings(); }
+  if (ok && backupPending) { markBackup(); render(); }
   backupPending = false;
   toast(ok ? '檔案已儲存' : '沒有儲存檔案');
 };
